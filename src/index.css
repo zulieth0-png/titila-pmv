@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Nunito", ui-rounded, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --color-wine: #7A1F2B;
+  --color-wine-dark: #5E151F;
+  --color-gold: #C9A227;
+  --color-gold-soft: #F5E9C4;
+  --color-cream: #FAF6EF;
+  --color-cream-deep: #F2E9DB;
+  --color-ink: #2B1B17;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #2B1B17;
+    background-color: #FAF6EF;
+    scroll-padding-top: 5.5rem;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+@keyframes titila-twinkle {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.15);
+  }
+}
+
+.animate-twinkle {
+  animation: titila-twinkle var(--twinkle-duration, 3.6s) ease-in-out var(--twinkle-delay, 0s) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-twinkle {
+    animation: none;
+    opacity: 0.65;
+  }
+}
