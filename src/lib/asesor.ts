@@ -14,6 +14,29 @@ export interface ChatMessage {
   timestamp: string;
 }
 
+export interface AsesorReplyResult {
+  reply: string;
+  isBasicMode: boolean;
+}
+
+export interface KitRecommendation {
+  kitLabel: string;
+  installation?: InstallationOption;
+}
+
+const KIT_LABELS = {
+  clasicoBasico: 'Kit Clásico Básico ($59.900)',
+  clasicoCompleto: 'Kit Clásico Completo ($79.900)',
+  clasicoPremium: 'Kit Clásico Premium ($159.900)',
+  arbol: 'Kit Árbol a la medida (desde $159.000)',
+  balcon: 'Kit Balcón y ventana a la medida (desde $119.000)',
+  fachada: 'Kit Fachada a la medida (desde $299.000)',
+  vitrina: 'Kit Vitrina a la medida (desde $189.000)',
+} as const;
+
+const MAX_API_MESSAGES = 20;
+const MAX_API_CONTENT_LENGTH = 500;
+
 function normalizeText(text: string): string {
   return text
     .toLowerCase()
@@ -153,10 +176,223 @@ export function buildRuleReply(mensajes: ChatMessage[]): string {
   return 'Puedo calcular tu kit exacto si me dices el espacio y la medida (por ejemplo: "Árbol de 2 m con instalación" o "Balcón de 6 m"). También puedo contarte sobre precios del Kit Clásico, instalación en Bogotá, guardado en enero o garantía por tramos.';
 }
 
+function detectInstallationMention(normalized: string): InstallationOption | undefined {
+  if (
+    /\bmodalidad:\s*\*?\*?instalacion y guardado\b/.test(normalized) ||
+    /\binstalacion y guardado\b/.test(normalized) ||
+    (/\bcon instalacion\b/.test(normalized) && /\bguardado\b/.test(normalized))
+  ) {
+    return 'Instalación y guardado';
+  }
+
+  if (
+    /\bmodalidad:\s*\*?\*?con instalacion\b/.test(normalized) ||
+    /\bcon instalacion\b/.test(normalized) ||
+    /\bincluye instalacion\b/.test(normalized)
+  ) {
+    return 'Con instalación';
+  }
+
+  if (
+    /\bmodalidad:\s*\*?\*?yo lo cuelgo\b/.test(normalized) ||
+    /\byo lo cuelgo\b/.test(normalized) ||
+    /\bsin instalacion\b/.test(normalized) ||
+    /\blo cuelgas tu\b/.test(normalized)
+  ) {
+    return 'Yo lo cuelgo';
+  }
+
+  return undefined;
+}
+
+function matchRecommendedKitLabels(normalized: string): string[] {
+  const matches: string[] = [];
+
+  if (
+    /\bkit\s+clasico\s+basico\b/.test(normalized) ||
+    (/\bclasico\b/.test(normalized) && /\bbasico\b/.test(normalized)) ||
+    /\$59\.?900\b/.test(normalized)
+  ) {
+    matches.push(KIT_LABELS.clasicoBasico);
+  }
+
+  if (
+    /\bkit\s+clasico\s+completo\b/.test(normalized) ||
+    (/\bclasico\b/.test(normalized) && /\bcompleto\b/.test(normalized)) ||
+    /\$79\.?900\b/.test(normalized)
+  ) {
+    matches.push(KIT_LABELS.clasicoCompleto);
+  }
+
+  if (
+    /\bkit\s+clasico\s+premium\b/.test(normalized) ||
+    (/\bclasico\b/.test(normalized) && /\bpremium\b/.test(normalized)) ||
+    /\$159\.?900\b/.test(normalized)
+  ) {
+    matches.push(KIT_LABELS.clasicoPremium);
+  }
+
+  if (
+    /\bkit\s+(?:de\s+)?arbol\b/.test(normalized) ||
+    /\bpara\s+un\s+arbol\b/.test(normalized) ||
+    /\barbol\s+de\s+\d/.test(normalized)
+  ) {
+    matches.push(KIT_LABELS.arbol);
+  }
+
+  if (
+    /\bkit\s+(?:de\s+)?balcon\b/.test(normalized) ||
+    /\bpara\s+(?:un|una)\s+balcon\b/.test(normalized) ||
+    /\b(?:balcon|ventana)(?:\s+o\s+ventana)?\s+de\s+\d/.test(normalized)
+  ) {
+    matches.push(KIT_LABELS.balcon);
+  }
+
+  if (
+    /\bkit\s+(?:de\s+)?fachada\b/.test(normalized) ||
+    /\bpara\s+(?:un|una)\s+fachada\b/.test(normalized) ||
+    /\bfachada\s+de\s+\d/.test(normalized)
+  ) {
+    matches.push(KIT_LABELS.fachada);
+  }
+
+  if (
+    /\bkit\s+(?:de\s+)?vitrina\b/.test(normalized) ||
+    /\bpara\s+(?:un|una)\s+vitrina\b/.test(normalized) ||
+    /\bvitrina\s+de\s+\d/.test(normalized)
+  ) {
+    matches.push(KIT_LABELS.vitrina);
+  }
+
+  return matches;
+}
+
 /**
- * Punto de integración asíncrono para conectar luego a `/api/chat`.
- * En esta versión PMV responde con el motor de reglas local.
+ * Detecta si un mensaje del asistente recomienda un kit concreto de Titila y deduce la modalidad de instalación.
+ */
+export function extractKitRecommendation(
+  text: string,
+): KitRecommendation | null {
+  const clean = text.replace(/\*\*/g, '').trim();
+  if (!clean) return null;
+
+  const normalized = normalizeText(clean);
+
+  // Evitar falsos positivos con saludo inicial, solicitud de medidas o listados generales de catálogo
+  if (
+    normalized.includes('soy el asesor arma tu kit') ||
+    normalized.includes('para calcular tu kit de') ||
+    normalized.includes('precios de referencia') ||
+    normalized.includes('ofrecemos dos servicios opcionales')
+  ) {
+    return null;
+  }
+
+  const uniquePrices = new Set(normalized.match(/\$\s*\d{2,3}(?:\.\d{3})+/g) ?? []);
+  if (uniquePrices.size >= 3 && !normalized.includes('precio estimado')) {
+    return null;
+  }
+
+  const hasConcretePrice = /\$\s*\d{2,3}(?:\.\d{3})+/.test(normalized);
+  const hasRecommendationSignal =
+    /\b(te recomendamos|te recomiendo|recomendamos|recomendado|precio estimado|calculamos|tu mejor opcion|ideal para|incluye instalacion)\b/.test(
+      normalized,
+    );
+
+  if (!hasConcretePrice && !hasRecommendationSignal) {
+    return null;
+  }
+
+  const isQuestion =
+    clean.includes('?') ||
+    /\bcual\s+(?:prefieres|eliges|te\s+(?:gusta|interesa|conviene))\b/.test(
+      normalized,
+    );
+
+  // Si es una pregunta comparativa entre múltiples kits o precios sin recomendación explícita, no disparar botón
+  if (
+    !hasRecommendationSignal &&
+    (/\bo\s+(?:el\s+)?kit\b/.test(normalized) ||
+      (uniquePrices.size >= 2 && isQuestion))
+  ) {
+    return null;
+  }
+
+  const matchedKits = matchRecommendedKitLabels(normalized);
+  if (matchedKits.length === 0) return null;
+  if (matchedKits.length >= 2 && !hasRecommendationSignal) {
+    return null;
+  }
+
+  const kitLabel = matchedKits[0];
+
+  const installation =
+    detectInstallationMention(normalized) ??
+    (kitLabel === KIT_LABELS.clasicoPremium ? 'Con instalación' : undefined);
+
+  return installation ? { kitLabel, installation } : { kitLabel };
+}
+
+/**
+ * Consulta `/api/chat` con respaldo automático al motor de reglas local si falla o no hay mensajes de usuario.
+ */
+export async function getReplyWithMode(
+  mensajes: ChatMessage[],
+): Promise<AsesorReplyResult> {
+  const payloadMessages = mensajes
+    .map((m) => ({
+      role: m.role,
+      content: m.content.trim().slice(0, MAX_API_CONTENT_LENGTH),
+    }))
+    .filter((m) => m.content.length > 0)
+    .slice(-MAX_API_MESSAGES);
+
+  const hasUserMessage = payloadMessages.some((m) => m.role === 'user');
+  if (!hasUserMessage) {
+    return {
+      reply: buildRuleReply(mensajes),
+      isBasicMode: true,
+    };
+  }
+
+  try {
+    const response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: payloadMessages }),
+    });
+
+    if (!response.ok) {
+      return {
+        reply: buildRuleReply(mensajes),
+        isBasicMode: true,
+      };
+    }
+
+    const data = (await response.json()) as { reply?: unknown };
+    if (typeof data?.reply === 'string' && data.reply.trim().length > 0) {
+      return {
+        reply: data.reply.trim(),
+        isBasicMode: false,
+      };
+    }
+  } catch {
+    // Respaldo automático al motor de reglas local
+  }
+
+  return {
+    reply: buildRuleReply(mensajes),
+    isBasicMode: true,
+  };
+}
+
+/**
+ * Obtiene la respuesta del asesor; en modo respaldo antepone el aviso de modo básico.
  */
 export async function getReply(mensajes: ChatMessage[]): Promise<string> {
-  return Promise.resolve(buildRuleReply(mensajes));
+  const { reply, isBasicMode } = await getReplyWithMode(mensajes);
+  if (isBasicMode) {
+    return `Estoy en modo básico.\n\n${reply}`;
+  }
+  return reply;
 }

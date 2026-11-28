@@ -74,6 +74,18 @@ export default function App() {
     scrollToSection('reserva');
   };
 
+  const handleReserveFromChat = (
+    kitLabel: string,
+    installation?: InstallationOption,
+  ) => {
+    setSelectedKit(kitLabel);
+    if (installation) {
+      setSelectedInstallation(installation);
+    }
+    setChatOpen(false);
+    scrollToSection('reserva');
+  };
+
   const handleSaveReservation = (record: ReservationRecord) => {
     setReservations((prev) => [record, ...prev]);
   };
@@ -103,7 +115,11 @@ export default function App() {
 
         <CatalogAndAudience onAddToReservation={handleAddFromCatalog} />
 
-        <ChatAsesor isOpen={chatOpen} onOpenChange={setChatOpen} />
+        <ChatAsesor
+          isOpen={chatOpen}
+          onOpenChange={setChatOpen}
+          onReserveKit={handleReserveFromChat}
+        />
 
         <ReservationForm
           selectedKit={selectedKit}
